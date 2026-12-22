@@ -8,13 +8,13 @@ use easl::compiler::core::{
 use easl::compiler::entry::EntryPoint;
 #[cfg(feature = "interpreter")]
 use easl::compiler::program::Program;
-use easl::format_easl_source;
+use easl::format::format_document;
 #[cfg(feature = "interpreter")]
 use easl::interpreter::{
-  IOManager, StdoutIO, close_persistent_window, run_program_entry_from_path,
+  IOManager, StdoutIO, close_persistent_window,
   run_program_entry_with_io_from_path,
 };
-use easl::parse::EaslMultiDocument;
+use easl::parse::{EaslMultiDocument, parse_easl};
 #[cfg(feature = "web")]
 use easl::web_bundle::{
   COMPILER_WEB_RUNTIME, PROGRAM_DATA_FILE, PROGRAM_JS_FILE,
@@ -96,6 +96,11 @@ enum Command {
     /// Watch for file changes and hot-reload the shader
     #[arg(short, long)]
     watch: bool,
+
+    /// Arguments for the program, after `--`: a `@cpu` entry point taking
+    /// a `[String]` receives them, and one taking nothing ignores them
+    #[arg(last = true)]
+    args: Vec<String>,
   },
 }
 
@@ -757,12 +762,21 @@ fn format_single_file(
 ) -> Result<(), String> {
   let easl_source = read_source(&input)?;
   println!("Formatting {}...", input.display());
-  let formatted = format_easl_source(&easl_source).map_err(|_| {
-    format!(
-      "Failed to format {}: source has parse errors",
-      input.display()
-    )
-  })?;
+  let document = parse_easl(&easl_source);
+  if !document.parsing_failures.is_empty() {
+    let descriptions = document
+      .parsing_failures
+      .iter()
+      .map(|err| err.describe(&document, &easl_source))
+      .collect::<Vec<_>>();
+    return Err(format!(
+      "Failed to format {}: it doesn't parse:\n\n{}",
+      input.display(),
+      descriptions.join("\n\n")
+    ));
+  }
+  let formatted =
+    format_document(document).expect("a document that parses formats");
   let output_path = output.unwrap_or_else(|| input.clone());
   fs::write(&output_path, formatted).map_err(|e| {
     format!(
@@ -846,7 +860,12 @@ fn run_file(
   input: PathBuf,
   entry: Option<String>,
   watch: bool,
+  args: Vec<String>,
 ) -> Result<(), String> {
+  let with_args = |mut io: StdoutIO| {
+    io.arguments = args.clone();
+    io
+  };
   if watch {
     // AtomicBool polled by the IOManager's reload_requested() on every frame.
     let reload_flag = Arc::new(AtomicBool::new(false));
@@ -866,7 +885,8 @@ fn run_file(
       })?
     };
 
-    let mut io = StdoutIO::with_reload_flag(Arc::clone(&reload_flag));
+    let mut io =
+      with_args(StdoutIO::with_reload_flag(Arc::clone(&reload_flag)));
 
     println!("Watching for changes... (Press Ctrl+C to stop)");
 
@@ -919,7 +939,7 @@ fn run_file(
           eprintln!("Runtime error: {e}");
           close_persistent_window();
           // Rebuild io since it was consumed.
-          io = StdoutIO::with_reload_flag(Arc::clone(&reload_flag));
+          io = with_args(StdoutIO::with_reload_flag(Arc::clone(&reload_flag)));
           change_rx
             .recv()
             .map_err(|e| format!("Watcher disconnected: {e}"))?;
@@ -942,9 +962,10 @@ fn run_file(
     }
   } else {
     let program = try_get_validated_easl_program(&input)?;
-    match run_program_entry_from_path(
+    match run_program_entry_with_io_from_path(
       program,
-      entry.as_ref().map(|s| s.as_str()),
+      entry.as_deref(),
+      with_args(StdoutIO::new()),
       &input,
     ) {
       Err(e) => return Err(format!("Runtime error: {e}")),
@@ -982,10 +1003,11 @@ fn main() {
       input,
       entry,
       watch,
+      args,
     } => {
       #[cfg(feature = "interpreter")]
       {
-        run_file(input, entry, watch)
+        run_file(input, entry, watch, args)
       }
       #[cfg(not(feature = "interpreter"))]
       {

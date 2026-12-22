@@ -34,6 +34,7 @@ To check that it works, clone this repository and run `easl run examples/raymarc
 - `easl run <INPUT>` - Run a single .easl file in a window (the file must have a `@cpu` entry point for this to work)
 - `--entry, -e <NAME>` - The `@cpu` entry point to run, needed when the file has more than one
 - `--watch, -w` - Watch for file changes and hot-reload the shader
+- `-- <ARGS>...` - Arguments for the program: a `@cpu` entry point taking `[args: [String]]` receives them, as the shell split them (quote one containing spaces or parentheses: `easl run main.easl -- "(vec2f 2. 3.)"`); one taking nothing ignores them
 
 ### Examples
 
